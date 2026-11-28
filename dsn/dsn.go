@@ -8,13 +8,16 @@ import (
 	"strings"
 )
 
-// DSN represents a data source name (DSN) style string.
+// DSN represents a data source name (DSN) style string. As with any Go map it is safe for
+// concurrent reads (`Keys`, `String`, `Validate`) but not for concurrent writes, or writes concurrent
+// with reads; callers sharing a `DSN` between goroutines must synchronize modifications themselves.
+// `StringToDSN` and `StringToDSNWithKeys` return a new `DSN` on each call and are safe for concurrent use.
 type DSN map[string]string
 
 // Keys returns the list of key names contained in 'dsn'.
 func (dsn DSN) Keys() []string {
 
-	keys := make([]string, 0)
+	keys := make([]string, 0, len(dsn))
 
 	for k, _ := range dsn {
 		keys = append(keys, k)
@@ -24,14 +27,37 @@ func (dsn DSN) Keys() []string {
 	return keys
 }
 
-// String returns a string representation of 'dsn'.
+// Validate returns an error if 'dsn' can not be safely serialized by `String` and parsed again by
+// `StringToDSN`. Keys and values are not escaped so keys must not be empty or contain spaces or '='
+// and values must not contain spaces. Otherwise a value could inject additional keys.
+func (dsn DSN) Validate() error {
+
+	for k, v := range dsn {
+
+		if k == "" {
+			return errors.New("DSN contains an empty key")
+		}
+
+		if strings.ContainsAny(k, " =") {
+			return fmt.Errorf("Invalid DSN key '%s'", k)
+		}
+
+		if strings.Contains(v, " ") {
+			return fmt.Errorf("Invalid DSN value for '%s' key", k)
+		}
+	}
+
+	return nil
+}
+
+// String returns a string representation of 'dsn'. It does no escaping; see `Validate`.
 func (dsn DSN) String() string {
 
-	pairs := make([]string, 0)
+	pairs := make([]string, 0, len(dsn))
 
 	for _, k := range dsn.Keys() {
 
-		pair := fmt.Sprintf("%s=%s", k, dsn[k])
+		pair := k + "=" + dsn[k]
 		pairs = append(pairs, pair)
 	}
 
@@ -60,6 +86,9 @@ func StringToDSN(str_dsn string) (DSN, error) {
 		k := pair[0]
 		v := pair[1]
 
+		if k == "" {
+			return nil, errors.New("Invalid DSN string")
+		}
 		_, ok := dsn[k]
 
 		if ok {

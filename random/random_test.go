@@ -3,7 +3,9 @@ package random
 import (
 	"encoding/base32"
 	"regexp"
+	"sync"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestDefaultOptions(t *testing.T) {
@@ -115,39 +117,187 @@ func TestAlphaNumeric(t *testing.T) {
 	}
 }
 
-func TestRandIntnInvalid(t *testing.T) {
-	_, err := randIntn(0)
+func TestRandSourceIntnInvalid(t *testing.T) {
+	src := newRandSource()
+
+	_, err := src.intn(0)
 	if err == nil {
-		t.Fatalf("Expected randIntn(0) to fail")
+		t.Fatalf("Expected intn(0) to fail")
 	}
 
-	_, err = randIntn(-7)
+	_, err = src.intn(-7)
 	if err == nil {
-		t.Fatalf("Expected randIntn(-7) to fail")
+		t.Fatalf("Expected intn(-7) to fail")
+	}
+}
+
+func TestRandSourceIntnRange(t *testing.T) {
+	src := newRandSource()
+
+	// Enough draws to force several buffer refills
+	for i := 0; i < 5000; i++ {
+
+		for _, n := range []int{1, 2, 7, 255, 1000} {
+
+			v, err := src.intn(n)
+			if err != nil {
+				t.Fatalf("Failed to read random value, %v", err)
+			}
+
+			if v < 0 || v >= n {
+				t.Fatalf("Value %d out of range [0, %d)", v, n)
+			}
+		}
+	}
+}
+
+func TestInvalidOptions(t *testing.T) {
+	tests := []*Options{
+		&Options{Length: 0},
+		&Options{Length: -1},
+		&Options{Length: max_length + 1},
+		&Options{Length: 10, Chars: -1},
+		&Options{Chars: max_length + 1},
+	}
+
+	for _, opts := range tests {
+
+		_, err := String(opts)
+		if err == nil {
+			t.Fatalf("Expected error for options %+v", opts)
+		}
+	}
+}
+
+func TestChars(t *testing.T) {
+	opts := DefaultOptions()
+	opts.Chars = 20
+
+	s, err := String(opts)
+	if err != nil {
+		t.Fatalf("Failed to create string, %v", err)
+	}
+
+	if utf8.RuneCountInString(s) != opts.Chars {
+		t.Fatalf("Unexpected character count: %d != %d", utf8.RuneCountInString(s), opts.Chars)
+	}
+
+	opts.ASCII = true
+
+	s, err = String(opts)
+	if err != nil {
+		t.Fatalf("Failed to create ASCII string, %v", err)
+	}
+
+	if len(s) != opts.Chars {
+		t.Fatalf("Unexpected ASCII string length: %d != %d", len(s), opts.Chars)
+	}
+}
+
+func TestRandomUnique(t *testing.T) {
+	opts := DefaultOptions()
+	opts.AlphaNumeric = true
+
+	seen := make(map[string]bool)
+
+	for i := 0; i < 100; i++ {
+
+		s, err := String(opts)
+		if err != nil {
+			t.Fatalf("Failed to create string, %v", err)
+		}
+
+		if seen[s] {
+			t.Fatalf("Duplicate random string %q", s)
+		}
+
+		seen[s] = true
+	}
+}
+
+func TestRandomConcurrent(t *testing.T) {
+	var wg sync.WaitGroup
+
+	for i := 0; i < 8; i++ {
+
+		wg.Add(1)
+
+		go func() {
+			defer wg.Done()
+
+			for j := 0; j < 100; j++ {
+
+				_, err := String(nil)
+				if err != nil {
+					t.Errorf("Failed to create string, %v", err)
+					return
+				}
+			}
+		}()
+	}
+
+	wg.Wait()
+}
+
+func BenchmarkString(b *testing.B) {
+	opts := DefaultOptions()
+
+	for i := 0; i < b.N; i++ {
+		_, err := String(opts)
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkStringAlphaNumeric(b *testing.B) {
+	opts := DefaultOptions()
+	opts.AlphaNumeric = true
+
+	for i := 0; i < b.N; i++ {
+		_, err := String(opts)
+		if err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 
 func FuzzString(f *testing.F) {
-	f.Add(0, false, false, false)
-	f.Add(1, true, false, false)
-	f.Add(16, false, true, false)
-	f.Add(32, true, true, false)
-	f.Add(32, false, false, true)
+	f.Add(0, 0, false, false, false)
+	f.Add(1, 0, true, false, false)
+	f.Add(16, 0, false, true, false)
+	f.Add(32, 0, true, true, false)
+	f.Add(32, 0, false, false, true)
+	f.Add(0, 12, false, false, false)
 
-	f.Fuzz(func(t *testing.T, length int, ascii bool, alphaNumeric bool, base32Enabled bool) {
+	f.Fuzz(func(t *testing.T, length int, chars int, ascii bool, alpha_numeric bool, base32_enabled bool) {
 		if length < 0 {
 			length = -length
 		}
 
+		if chars < 0 {
+			chars = -chars
+		}
+
 		length = length % 128
+		chars = chars % 128
 
 		opts := DefaultOptions()
 		opts.Length = length
+		opts.Chars = chars
 		opts.ASCII = ascii
-		opts.AlphaNumeric = alphaNumeric
-		opts.Base32 = base32Enabled
+		opts.AlphaNumeric = alpha_numeric
+		opts.Base32 = base32_enabled
 
 		s, err := String(opts)
+
+		if length == 0 && chars == 0 {
+			if err == nil {
+				t.Fatalf("Expected error for zero length and chars")
+			}
+			return
+		}
+
 		if err != nil {
 			t.Fatalf("Failed to generate random string: %v", err)
 		}
@@ -158,18 +308,19 @@ func FuzzString(f *testing.F) {
 				t.Fatalf("Invalid base32 output %q: %v", s, err)
 			}
 
-			if len(decoded) != opts.Length {
-				t.Fatalf("Decoded length mismatch: %d != %d", len(decoded), opts.Length)
-			}
-			return
+			s = string(decoded)
 		}
 
-		if len(s) != opts.Length {
-			t.Fatalf("Unexpected string byte length: %d != %d", len(s), opts.Length)
+		if chars > 0 {
+			if utf8.RuneCountInString(s) != chars {
+				t.Fatalf("Unexpected character count: %d != %d", utf8.RuneCountInString(s), chars)
+			}
+		} else if len(s) != length {
+			t.Fatalf("Unexpected string byte length: %d != %d", len(s), length)
 		}
 
 		for _, r := range s {
-			if opts.ASCII && r > 127 {
+			if opts.ASCII && r > 127 && !opts.AlphaNumeric {
 				t.Fatalf("Non-ASCII rune in ASCII string: %q", r)
 			}
 

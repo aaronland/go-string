@@ -2,6 +2,7 @@ package dsn
 
 import (
 	"reflect"
+	"sync"
 	"testing"
 )
 
@@ -62,6 +63,7 @@ func TestStringToDSNErrors(t *testing.T) {
 		"foo",
 		"foo=bar foo=baz",
 		"foo=bar  baz=wub",
+		"=bar",
 	}
 
 	for _, tc := range tests {
@@ -70,6 +72,76 @@ func TestStringToDSNErrors(t *testing.T) {
 			t.Fatalf("Expected error for %q", tc)
 		}
 	}
+}
+
+func TestDSNValidate(t *testing.T) {
+	valid := DSN{"foo": "bar", "empty": "", "eq": "a=b"}
+
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("Expected valid DSN, got %v", err)
+	}
+
+	invalid := []DSN{
+		DSN{"": "bar"},
+		DSN{"a b": "c"},
+		DSN{"a=b": "c"},
+		DSN{"a": "b c=evil"},
+	}
+
+	for _, d := range invalid {
+
+		if err := d.Validate(); err == nil {
+			t.Fatalf("Expected %v to be invalid", d)
+		}
+	}
+}
+
+func TestDSNInjection(t *testing.T) {
+	d := DSN{"user": "alice evil=1"}
+
+	if err := d.Validate(); err == nil {
+		t.Fatalf("Expected injectable DSN to be invalid")
+	}
+
+	reparsed, err := StringToDSN(d.String())
+	if err != nil {
+		t.Fatalf("Failed to parse %q, %v", d.String(), err)
+	}
+
+	if _, ok := reparsed["evil"]; !ok {
+		t.Fatalf("Expected injected key to appear when Validate is skipped")
+	}
+}
+
+func TestDSNConcurrent(t *testing.T) {
+	shared := DSN{"foo": "bar", "hello": "world"}
+
+	var wg sync.WaitGroup
+
+	for i := 0; i < 8; i++ {
+
+		wg.Add(1)
+
+		go func() {
+			defer wg.Done()
+
+			for j := 0; j < 100; j++ {
+
+				d, err := StringToDSNWithKeys("foo=bar hello=world", "foo", "hello")
+				if err != nil {
+					t.Errorf("Failed to parse DSN, %v", err)
+					return
+				}
+
+				if d.String() != shared.String() || shared.Validate() != nil || len(shared.Keys()) != 2 {
+					t.Errorf("Unexpected DSN value")
+					return
+				}
+			}
+		}()
+	}
+
+	wg.Wait()
 }
 
 func FuzzStringToDSN(f *testing.F) {
@@ -90,6 +162,11 @@ func FuzzStringToDSN(f *testing.F) {
 		d, err := StringToDSN(input)
 		if err != nil {
 			return
+		}
+
+		err = d.Validate()
+		if err != nil {
+			t.Fatalf("Parsed DSN %q failed validation: %v", input, err)
 		}
 
 		roundTrip, err := StringToDSN(d.String())

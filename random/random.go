@@ -4,37 +4,100 @@ package random
 import (
 	cryptorand "crypto/rand"
 	"encoding/base32"
+	"errors"
 	"fmt"
-	"math/big"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 const min_length int = 32
 
+// max_length is the upper bound for the `Length` and `Chars` options.
+const max_length int = 1 << 20
+
+// rand_buffer_size is the number of bytes read from `crypto/rand` at a time.
+const rand_buffer_size int = 1024
+
+// The package level character pools are only written in `init` and are read-only afterwards.
 var runes []rune
 
-func randIntn(n int) (int, error) {
-	if n <= 0 {
+var ascii_runes []rune
+
+var alpha_numeric_runes []rune
+
+// randSource reads bytes from `crypto/rand` in bulk and hands out unbiased
+// random integers. It is not safe for concurrent use; `String` creates one per call.
+type randSource struct {
+	buf []byte
+	pos int
+}
+
+func newRandSource() *randSource {
+	return &randSource{
+		buf: make([]byte, rand_buffer_size),
+		pos: rand_buffer_size,
+	}
+}
+
+func (s *randSource) uint32() (uint32, error) {
+
+	if s.pos+4 > len(s.buf) {
+
+		_, err := cryptorand.Read(s.buf)
+
+		if err != nil {
+			return 0, err
+		}
+
+		s.pos = 0
+	}
+
+	b := s.buf[s.pos : s.pos+4]
+	s.pos += 4
+
+	return uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3]), nil
+}
+
+// intn returns a uniformly distributed integer in [0, n) using rejection sampling to avoid modulo bias.
+func (s *randSource) intn(n int) (int, error) {
+
+	if n <= 0 || uint64(n) > 1<<32 {
 		return 0, fmt.Errorf("invalid max random value: %d", n)
 	}
 
-	max := big.NewInt(int64(n))
-	i, err := cryptorand.Int(cryptorand.Reader, max)
-	if err != nil {
-		return 0, err
-	}
+	bound := uint64(n)
+	limit := (1 << 32 / bound) * bound
 
-	return int(i.Int64()), nil
+	for {
+
+		v, err := s.uint32()
+
+		if err != nil {
+			return 0, err
+		}
+
+		if uint64(v) < limit {
+			return int(uint64(v) % bound), nil
+		}
+	}
 }
 
 func init() {
 
 	runes = make([]rune, 0)
+	ascii_runes = make([]rune, 0)
+	alpha_numeric_runes = make([]rune, 0)
 
 	codepoints := [][]int{
 		[]int{1, 255},         // ascii
 		[]int{127744, 128317}, // emoji
+	}
+
+	alpha_numeric := [][]int{
+		[]int{48, 57},  // (0-9)
+		[]int{65, 90},  // (A-Z)
+		[]int{97, 122}, // (a-z)
 	}
 
 	for _, r := range codepoints {
@@ -59,6 +122,18 @@ func init() {
 			}
 
 			runes = append(runes, r)
+
+			if r <= 127 {
+				ascii_runes = append(ascii_runes, r)
+			}
+
+			for _, bookends := range alpha_numeric {
+
+				if i >= bookends[0] && i <= bookends[1] {
+					alpha_numeric_runes = append(alpha_numeric_runes, r)
+					break
+				}
+			}
 		}
 	}
 
@@ -66,9 +141,12 @@ func init() {
 
 // Options is a struct containing configuration options for the `String` method.
 type Options struct {
-	// The length in bytes of the final string.
+	// The length in bytes of the final string. Note that most of the default
+	// alphabet is made up of multi-byte characters so a string of 'Length' bytes
+	// contains far fewer characters (and far less entropy) than an ASCII or
+	// alphanumeric string of the same length. Use `ASCII` or `AlphaNumeric` for secrets.
 	Length int
-	// The number of characters in the final string.
+	// The number of characters in the final string. If greater than 0 it takes precedence over `Length`.
 	Chars int
 	// A boolean flag indicating that only ASCII characters be included in the final string.
 	ASCII bool
@@ -93,84 +171,84 @@ func DefaultOptions() *Options {
 }
 
 // String returns a randomly-generated string configured by 'opts'. If 'opts'
-// is nil the result of DefaultOptions is used. It is safe for concurrent use.
+// is nil the result of DefaultOptions is used. It returns an error if neither
+// `Length` nor `Chars` is greater than 0, or if either is larger than 1048576.
+// It is safe for concurrent use.
 func String(opts *Options) (string, error) {
 
 	if opts == nil {
 		opts = DefaultOptions()
 	}
 
-	count := len(runes)
-
-	result := make([]string, 0)
-
-	var last string
-
-	// chars := 0
-	b := 0
-
-	alpha_numeric := [][]int{
-		[]int{48, 57},  // (0-9)
-		[]int{65, 90},  // (A-Z)
-		[]int{97, 122}, // (a-z)
+	if opts.Length < 0 || opts.Length > max_length {
+		return "", fmt.Errorf("invalid length: %d", opts.Length)
 	}
 
-	for b < opts.Length {
+	if opts.Chars < 0 || opts.Chars > max_length {
+		return "", fmt.Errorf("invalid chars: %d", opts.Chars)
+	}
 
-		j, err := randIntn(count)
-		if err != nil {
-			return "", err
-		}
-		r := runes[j]
+	if opts.Length == 0 && opts.Chars == 0 {
+		return "", errors.New("length or chars must be greater than 0")
+	}
 
-		if opts.ASCII && r > 127 {
-			continue
-		}
+	pool := runes
 
-		if opts.AlphaNumeric {
+	if opts.AlphaNumeric {
+		pool = alpha_numeric_runes
+	} else if opts.ASCII {
+		pool = ascii_runes
+	}
 
-			is_alpha_numeric := false
+	count := len(pool)
 
-			for _, bookends := range alpha_numeric {
+	src := newRandSource()
 
-				r_int := int(r)
+	var result strings.Builder
 
-				if r_int >= bookends[0] && r_int <= bookends[1] {
-					is_alpha_numeric = true
-					break
-				}
+	if opts.Chars > 0 {
+
+		result.Grow(opts.Chars)
+
+		for i := 0; i < opts.Chars; i++ {
+
+			j, err := src.intn(count)
+
+			if err != nil {
+				return "", err
 			}
 
-			if !is_alpha_numeric {
+			result.WriteRune(pool[j])
+		}
+
+	} else {
+
+		result.Grow(opts.Length)
+
+		b := 0
+
+		for b < opts.Length {
+
+			j, err := src.intn(count)
+
+			if err != nil {
+				return "", err
+			}
+
+			r := pool[j]
+			l := utf8.RuneLen(r)
+
+			// Redraw if the character would overshoot the requested length
+			if b+l > opts.Length {
 				continue
 			}
 
-		}
-
-		c := fmt.Sprintf("%c", r)
-
-		if c == last {
-			continue
-		}
-
-		last = c
-
-		b += len(c)
-
-		if b <= opts.Length {
-			result = append(result, c)
-		} else {
-
-			if len(result) > 2 {
-				result = result[0 : len(result)-2]
-			} else {
-				result = make([]string, 0)
-			}
-			b = len(strings.Join(result, ""))
+			result.WriteRune(r)
+			b += l
 		}
 	}
 
-	s := strings.Join(result, "")
+	s := result.String()
 
 	if opts.Base32 {
 		s = base32.StdEncoding.EncodeToString([]byte(s))

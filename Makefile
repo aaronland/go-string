@@ -1,8 +1,8 @@
-GOMOD=$(shell test -f "go.work" && echo "readonly" || echo "vendor")
+GOMOD=$(shell if test -f "go.work" || ! test -d "vendor"; then echo "readonly"; else echo "vendor"; fi)
 LDFLAGS=-s -w
 
 vuln:
 	govulncheck -show verbose ./...
 
-tools: 	
-	go build -mod $(GOMOS) -ldflags "$(LDFLAGS)"-o bin/randomstr cmd/randomstr/main.go
+cli: 
+	go build -mod $(GOMOD) -trimpath -ldflags "$(LDFLAGS)" -o bin/randomstr cmd/randomstr/main.go

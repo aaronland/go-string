@@ -1,6 +1,9 @@
 package salt
 
-import "testing"
+import (
+	"sync"
+	"testing"
+)
 
 func TestDefaultSaltOptions(t *testing.T) {
 	opts := DefaultSaltOptions()
@@ -9,8 +12,36 @@ func TestDefaultSaltOptions(t *testing.T) {
 		t.Fatalf("Unexpected default salt length: %d", opts.Length)
 	}
 
-	if opts.ASCII {
-		t.Fatalf("ASCII should be false by default")
+	if !opts.ASCII {
+		t.Fatalf("ASCII should be true by default")
+	}
+}
+
+func TestNewRandomSaltNilOptions(t *testing.T) {
+	s, err := NewRandomSalt(nil)
+	if err != nil {
+		t.Fatalf("Failed to create salt with nil options, %v", err)
+	}
+
+	if len(s.Bytes()) != min_length {
+		t.Fatalf("Unexpected salt length: %d", len(s.Bytes()))
+	}
+}
+
+func TestNewRandomSaltInvalidLength(t *testing.T) {
+	opts := DefaultSaltOptions()
+	opts.Length = -1
+
+	_, err := NewRandomSalt(opts)
+	if err == nil {
+		t.Fatalf("Expected negative salt length to fail")
+	}
+
+	opts.Length = min_length - 1
+
+	_, err = NewRandomSalt(opts)
+	if err == nil {
+		t.Fatalf("Expected short salt length to fail")
 	}
 }
 
@@ -75,6 +106,46 @@ func TestNewSaltFromStringRoundTrip(t *testing.T) {
 	if string(s.Bytes()) != seed {
 		t.Fatalf("Unexpected salt bytes value: %q", string(s.Bytes()))
 	}
+}
+
+func TestSaltConcurrent(t *testing.T) {
+	shared, err := NewRandomSalt(nil)
+	if err != nil {
+		t.Fatalf("Failed to create salt, %v", err)
+	}
+
+	var wg sync.WaitGroup
+
+	for i := 0; i < 8; i++ {
+
+		wg.Add(1)
+
+		go func() {
+			defer wg.Done()
+
+			for j := 0; j < 100; j++ {
+
+				s, err := NewRandomSalt(DefaultSaltOptions())
+				if err != nil {
+					t.Errorf("Failed to create salt, %v", err)
+					return
+				}
+
+				_, err = IsValidSalt(s.String())
+				if err != nil {
+					t.Errorf("Failed to validate salt, %v", err)
+					return
+				}
+
+				if len(shared.Bytes()) != min_length || len(shared.String()) != min_length {
+					t.Errorf("Unexpected shared salt length")
+					return
+				}
+			}
+		}()
+	}
+
+	wg.Wait()
 }
 
 func FuzzNewSaltFromString(f *testing.F) {

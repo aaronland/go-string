@@ -45,8 +45,15 @@ Usage of ./bin/randomstr:
     	Only include alpha-numeric characters (this causes the -ascii flag to be set to true)
   -ascii
     	Only include ASCII characters
+  -base32
+    	Encode as a base32 string
   -chars int
-    	Minimum length of the random string, in characters
+    	Length of the random string, in characters (takes precedence over -length)
   -length int
-    	Minimum length of the random string, in bytes (default 32)
+    	Length of the random string, in bytes (default 32)
 ```	
+
+Most of the default alphabet is made up of multi-byte (emoji) characters so a string of 32 bytes contains
+far fewer characters, and far less entropy, than a 32 byte ASCII string. Use `-ascii` or `-alphanumeric`
+(or `ASCII` and `AlphaNumeric` in `random.Options`) when generating secrets. A length (or number of characters)
+of 0 or less, or more than 1048576, is an error.
