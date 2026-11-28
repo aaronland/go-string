@@ -2,6 +2,8 @@
 
 Go package providing methods for creating and manipulating common string types.
 
+The `random` package uses cryptographically secure randomness (`crypto/rand`) for generated values.
+
 There are many string libraries. This one is mine.
 
 ## Documentation

@@ -2,12 +2,11 @@
 package random
 
 import (
+	cryptorand "crypto/rand"
 	"encoding/base32"
 	"fmt"
-	"math/rand"
+	"math/big"
 	"strings"
-	"sync"
-	"time"
 	"unicode"
 )
 
@@ -15,20 +14,21 @@ const min_length int = 32
 
 var runes []rune
 
-var r *rand.Rand
+func randIntn(n int) (int, error) {
+	if n <= 0 {
+		return 0, fmt.Errorf("invalid max random value: %d", n)
+	}
 
-// mu guards r since *rand.Rand is not safe for concurrent use.
-var mu sync.Mutex
+	max := big.NewInt(int64(n))
+	i, err := cryptorand.Int(cryptorand.Reader, max)
+	if err != nil {
+		return 0, err
+	}
 
-func randIntn(n int) int {
-	mu.Lock()
-	defer mu.Unlock()
-	return r.Intn(n)
+	return int(i.Int64()), nil
 }
 
 func init() {
-
-	r = rand.New(rand.NewSource(time.Now().UnixNano()))
 
 	runes = make([]rune, 0)
 
@@ -117,7 +117,10 @@ func String(opts *Options) (string, error) {
 
 	for b < opts.Length {
 
-		j := randIntn(count)
+		j, err := randIntn(count)
+		if err != nil {
+			return "", err
+		}
 		r := runes[j]
 
 		if opts.ASCII && r > 127 {
