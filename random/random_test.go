@@ -2,11 +2,82 @@ package random
 
 import (
 	"encoding/base32"
+	"encoding/base64"
 	"regexp"
 	"sync"
 	"testing"
+	"unicode"
 	"unicode/utf8"
 )
+
+func TestEmoji(t *testing.T) {
+
+	check := func(s string) {
+		for _, r := range s {
+			if r < 127744 || r > 128317 {
+				t.Fatalf("%q contains non-emoji rune %U", s, r)
+			}
+		}
+	}
+
+	opts := DefaultOptions()
+	opts.Emoji = true
+
+	s, err := String(opts)
+	if err != nil {
+		t.Fatalf("Failed to create emoji string, %v", err)
+	}
+
+	if len(s) != 32 || utf8.RuneCountInString(s) != 8 {
+		t.Fatalf("Unexpected emoji string %q (%d bytes)", s, len(s))
+	}
+
+	check(s)
+
+	// Length is rounded down to a multiple of 4
+	opts.Length = 10
+
+	s, err = String(opts)
+	if err != nil {
+		t.Fatalf("Failed to create emoji string, %v", err)
+	}
+
+	if utf8.RuneCountInString(s) != 2 {
+		t.Fatalf("Unexpected emoji count in %q", s)
+	}
+
+	check(s)
+
+	opts.Length = 0
+	opts.Chars = 5
+
+	s, err = String(opts)
+	if err != nil {
+		t.Fatalf("Failed to create emoji string, %v", err)
+	}
+
+	if utf8.RuneCountInString(s) != 5 {
+		t.Fatalf("Unexpected emoji count in %q", s)
+	}
+
+	check(s)
+}
+
+func TestEmojiInvalidOptions(t *testing.T) {
+	tests := []*Options{
+		&Options{Length: 3, Emoji: true},
+		&Options{Length: 32, Emoji: true, ASCII: true},
+		&Options{Length: 32, Emoji: true, AlphaNumeric: true},
+	}
+
+	for _, opts := range tests {
+
+		_, err := String(opts)
+		if err == nil {
+			t.Fatalf("Expected error for %+v", opts)
+		}
+	}
+}
 
 func TestDefaultOptions(t *testing.T) {
 	opts := DefaultOptions()
@@ -239,6 +310,104 @@ func TestRandomConcurrent(t *testing.T) {
 	wg.Wait()
 }
 
+func TestAlphabet(t *testing.T) {
+	seen := make(map[rune]bool)
+
+	for _, r := range runes {
+
+		if seen[r] {
+			t.Fatalf("Duplicate rune %q in alphabet", r)
+		}
+
+		seen[r] = true
+
+		if unicode.Is(unicode.Cf, r) || unicode.IsControl(r) || unicode.IsSpace(r) || unicode.IsMark(r) {
+			t.Fatalf("Invisible or unprintable rune U+%04X in alphabet", r)
+		}
+	}
+
+	if seen['\u00ad'] {
+		t.Fatalf("Soft hyphen should not be in the alphabet")
+	}
+
+	// Both ends of each code point range are inclusive
+	for _, r := range []rune{'ÿ', 127744, 128317} {
+
+		if !seen[r] {
+			t.Fatalf("Expected U+%04X to be in the alphabet", r)
+		}
+	}
+
+	if len(alpha_numeric_runes) != 62 {
+		t.Fatalf("Unexpected alphanumeric alphabet size: %d", len(alpha_numeric_runes))
+	}
+}
+
+func TestBytes(t *testing.T) {
+	b, err := Bytes(32)
+	if err != nil {
+		t.Fatalf("Failed to read bytes, %v", err)
+	}
+
+	if len(b) != 32 {
+		t.Fatalf("Unexpected number of bytes: %d", len(b))
+	}
+
+	for _, n := range []int{0, -1, max_length + 1} {
+
+		_, err := Bytes(n)
+		if err == nil {
+			t.Fatalf("Expected Bytes(%d) to fail", n)
+		}
+	}
+}
+
+func TestToken(t *testing.T) {
+	tests := map[int]int{
+		1:   2,  // 1 byte
+		8:   2,  // 1 byte
+		9:   3,  // 2 bytes
+		128: 22, // 16 bytes
+		256: 43, // 32 bytes
+	}
+
+	for bits, expected := range tests {
+
+		s, err := Token(bits)
+		if err != nil {
+			t.Fatalf("Failed to create %d bit token, %v", bits, err)
+		}
+
+		if len(s) != expected {
+			t.Fatalf("Unexpected length for %d bit token: %d != %d", bits, len(s), expected)
+		}
+
+		b, err := base64.RawURLEncoding.DecodeString(s)
+		if err != nil {
+			t.Fatalf("Token %q is not URL-safe base64, %v", s, err)
+		}
+
+		if len(b)*8 < bits {
+			t.Fatalf("Token has %d bits, expected at least %d", len(b)*8, bits)
+		}
+	}
+
+	for _, bits := range []int{0, -1, max_length*8 + 1} {
+
+		_, err := Token(bits)
+		if err == nil {
+			t.Fatalf("Expected Token(%d) to fail", bits)
+		}
+	}
+
+	a, _ := Token(128)
+	b, _ := Token(128)
+
+	if a == b {
+		t.Fatalf("Expected unique tokens")
+	}
+}
+
 func BenchmarkString(b *testing.B) {
 	opts := DefaultOptions()
 
@@ -263,14 +432,16 @@ func BenchmarkStringAlphaNumeric(b *testing.B) {
 }
 
 func FuzzString(f *testing.F) {
-	f.Add(0, 0, false, false, false)
-	f.Add(1, 0, true, false, false)
-	f.Add(16, 0, false, true, false)
-	f.Add(32, 0, true, true, false)
-	f.Add(32, 0, false, false, true)
-	f.Add(0, 12, false, false, false)
+	f.Add(0, 0, false, false, false, false)
+	f.Add(1, 0, true, false, false, false)
+	f.Add(16, 0, false, true, false, false)
+	f.Add(32, 0, true, true, false, false)
+	f.Add(32, 0, false, false, true, false)
+	f.Add(0, 12, false, false, false, false)
+	f.Add(32, 0, false, false, false, true)
+	f.Add(10, 0, false, false, true, true)
 
-	f.Fuzz(func(t *testing.T, length int, chars int, ascii bool, alpha_numeric bool, base32_enabled bool) {
+	f.Fuzz(func(t *testing.T, length int, chars int, ascii bool, alpha_numeric bool, base32_enabled bool, emoji bool) {
 		if length < 0 {
 			length = -length
 		}
@@ -288,12 +459,27 @@ func FuzzString(f *testing.F) {
 		opts.ASCII = ascii
 		opts.AlphaNumeric = alpha_numeric
 		opts.Base32 = base32_enabled
+		opts.Emoji = emoji
 
 		s, err := String(opts)
+
+		if emoji && (ascii || alpha_numeric) {
+			if err == nil {
+				t.Fatalf("Expected error combining emoji with ascii or alphanumeric")
+			}
+			return
+		}
 
 		if length == 0 && chars == 0 {
 			if err == nil {
 				t.Fatalf("Expected error for zero length and chars")
+			}
+			return
+		}
+
+		if emoji && chars == 0 && length < 4 {
+			if err == nil {
+				t.Fatalf("Expected error for emoji length %d", length)
 			}
 			return
 		}
@@ -315,11 +501,18 @@ func FuzzString(f *testing.F) {
 			if utf8.RuneCountInString(s) != chars {
 				t.Fatalf("Unexpected character count: %d != %d", utf8.RuneCountInString(s), chars)
 			}
+		} else if emoji {
+			if len(s) != length-length%4 {
+				t.Fatalf("Unexpected emoji byte length: %d for %d", len(s), length)
+			}
 		} else if len(s) != length {
 			t.Fatalf("Unexpected string byte length: %d != %d", len(s), length)
 		}
 
 		for _, r := range s {
+			if emoji && (r < 127744 || r > 128317) {
+				t.Fatalf("Non-emoji rune in emoji string: %q", r)
+			}
 			if opts.ASCII && r > 127 && !opts.AlphaNumeric {
 				t.Fatalf("Non-ASCII rune in ASCII string: %q", r)
 			}

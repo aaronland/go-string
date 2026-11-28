@@ -4,6 +4,7 @@ package random
 import (
 	cryptorand "crypto/rand"
 	"encoding/base32"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"strings"
@@ -25,6 +26,8 @@ var runes []rune
 var ascii_runes []rune
 
 var alpha_numeric_runes []rune
+
+var emoji_runes []rune
 
 // randSource reads bytes from `crypto/rand` in bulk and hands out unbiased
 // random integers. It is not safe for concurrent use; `String` creates one per call.
@@ -105,11 +108,16 @@ func init() {
 		first := r[0]
 		last := r[1]
 
-		for i := first; i < last; i++ {
+		for i := first; i <= last; i++ {
 
 			r := rune(i)
 
 			if unicode.IsControl(r) {
+				continue
+			}
+
+			// Format characters (for example the soft hyphen, U+00AD) are invisible
+			if unicode.Is(unicode.Cf, r) {
 				continue
 			}
 
@@ -125,6 +133,10 @@ func init() {
 
 			if r <= 127 {
 				ascii_runes = append(ascii_runes, r)
+			}
+
+			if i >= 127744 {
+				emoji_runes = append(emoji_runes, r)
 			}
 
 			for _, bookends := range alpha_numeric {
@@ -152,6 +164,10 @@ type Options struct {
 	ASCII bool
 	// A boolean flag indicating that only alphanumeric (a-zA-Z0-9) characters be included in the final string.
 	AlphaNumeric bool
+	// A boolean flag indicating that only emoji be included in the final string. It can not be combined
+	// with `ASCII` or `AlphaNumeric`. Every emoji is 4 bytes long so `Length` must be at least 4 and is
+	// rounded down to a multiple of 4.
+	Emoji bool
 	// A boolean flag indicating the random string should be returned as a base32 encoded string.
 	Base32 bool
 }
@@ -168,6 +184,43 @@ func DefaultOptions() *Options {
 	}
 
 	return &opts
+}
+
+// Bytes returns 'n' bytes read from `crypto/rand`. Unlike `String` the entropy is exactly 8 bits per byte.
+// 'n' must be greater than 0 and no larger than 1048576. It is safe for concurrent use.
+func Bytes(n int) ([]byte, error) {
+
+	if n <= 0 || n > max_length {
+		return nil, fmt.Errorf("invalid number of bytes: %d", n)
+	}
+
+	b := make([]byte, n)
+
+	_, err := cryptorand.Read(b)
+
+	if err != nil {
+		return nil, err
+	}
+
+	return b, nil
+}
+
+// Token returns a URL-safe (unpadded base64) string encoding at least 'bits' bits of entropy from
+// `crypto/rand`. Prefer it over `String` for secrets, API keys and session identifiers. 'bits' must
+// be greater than 0 and no larger than 8388608. It is safe for concurrent use.
+func Token(bits int) (string, error) {
+
+	if bits <= 0 || bits > max_length*8 {
+		return "", fmt.Errorf("invalid number of bits: %d", bits)
+	}
+
+	b, err := Bytes((bits + 7) / 8)
+
+	if err != nil {
+		return "", err
+	}
+
+	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
 // String returns a randomly-generated string configured by 'opts'. If 'opts'
@@ -192,9 +245,19 @@ func String(opts *Options) (string, error) {
 		return "", errors.New("length or chars must be greater than 0")
 	}
 
+	if opts.Emoji && (opts.ASCII || opts.AlphaNumeric) {
+		return "", errors.New("emoji can not be combined with ascii or alphanumeric")
+	}
+
+	if opts.Emoji && opts.Chars == 0 && opts.Length < 4 {
+		return "", fmt.Errorf("invalid length for emoji: %d", opts.Length)
+	}
+
 	pool := runes
 
-	if opts.AlphaNumeric {
+	if opts.Emoji {
+		pool = emoji_runes
+	} else if opts.AlphaNumeric {
 		pool = alpha_numeric_runes
 	} else if opts.ASCII {
 		pool = ascii_runes
@@ -228,6 +291,10 @@ func String(opts *Options) (string, error) {
 		b := 0
 
 		for b < opts.Length {
+
+			if opts.Emoji && opts.Length-b < 4 {
+				break
+			}
 
 			j, err := src.intn(count)
 

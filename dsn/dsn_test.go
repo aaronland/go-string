@@ -75,41 +75,89 @@ func TestStringToDSNErrors(t *testing.T) {
 }
 
 func TestDSNValidate(t *testing.T) {
-	valid := DSN{"foo": "bar", "empty": "", "eq": "a=b"}
+	valid := DSN{"foo": "bar", "empty": "", "eq": "a=b", "a b": "c d=evil"}
 
 	if err := valid.Validate(); err != nil {
 		t.Fatalf("Expected valid DSN, got %v", err)
 	}
 
-	invalid := []DSN{
-		DSN{"": "bar"},
-		DSN{"a b": "c"},
-		DSN{"a=b": "c"},
-		DSN{"a": "b c=evil"},
-	}
+	d := DSN{"": "bar"}
 
-	for _, d := range invalid {
-
-		if err := d.Validate(); err == nil {
-			t.Fatalf("Expected %v to be invalid", d)
-		}
+	if err := d.Validate(); err == nil {
+		t.Fatalf("Expected DSN with empty key to be invalid")
 	}
 }
 
 func TestDSNInjection(t *testing.T) {
-	d := DSN{"user": "alice evil=1"}
+	d := DSN{"user": "alice evil=1", "pass": "x"}
 
-	if err := d.Validate(); err == nil {
-		t.Fatalf("Expected injectable DSN to be invalid")
+	str_dsn := d.String()
+
+	if str_dsn != `pass=x user=alice\ evil=1` {
+		t.Fatalf("Unexpected escaped DSN: %s", str_dsn)
 	}
 
-	reparsed, err := StringToDSN(d.String())
+	reparsed, err := StringToDSN(str_dsn)
 	if err != nil {
-		t.Fatalf("Failed to parse %q, %v", d.String(), err)
+		t.Fatalf("Failed to parse %q, %v", str_dsn, err)
 	}
 
-	if _, ok := reparsed["evil"]; !ok {
-		t.Fatalf("Expected injected key to appear when Validate is skipped")
+	if len(reparsed) != 2 || reparsed["user"] != "alice evil=1" {
+		t.Fatalf("Unexpected reparsed DSN: %v", reparsed)
+	}
+
+	if _, ok := reparsed["evil"]; ok {
+		t.Fatalf("Injected key should not appear")
+	}
+}
+
+func TestDSNEscaping(t *testing.T) {
+	tests := []DSN{
+		DSN{"a b": "c d"},
+		DSN{"a=b": "c=d"},
+		DSN{`back\slash`: `v\`},
+		DSN{`k\`: `\ `, "z": " "},
+		DSN{"k": "=leading"},
+		DSN{"k": ""},
+		DSN{"tab\tkey": "new\nline"},
+	}
+
+	for _, d := range tests {
+
+		reparsed, err := StringToDSN(d.String())
+		if err != nil {
+			t.Fatalf("Failed to parse %q, %v", d.String(), err)
+		}
+
+		if !reflect.DeepEqual(map[string]string(reparsed), map[string]string(d)) {
+			t.Fatalf("Round trip mismatch for %q: %v != %v", d.String(), reparsed, d)
+		}
+	}
+}
+
+func TestStringToDSNEscapedInput(t *testing.T) {
+	d, err := StringToDSN(`name=foo\ bar path=C:\temp\\x\=y literal=a\b`)
+	if err != nil {
+		t.Fatalf("Failed to parse escaped DSN, %v", err)
+	}
+
+	expected := DSN{
+		"name":    "foo bar",
+		"path":    `C:\temp\x=y`,
+		"literal": `a\b`,
+	}
+
+	if !reflect.DeepEqual(map[string]string(d), map[string]string(expected)) {
+		t.Fatalf("Unexpected DSN: %v", d)
+	}
+
+	d, err = StringToDSN(`k=trailing\ `)
+	if err != nil {
+		t.Fatalf("Failed to parse DSN with escaped trailing space, %v", err)
+	}
+
+	if d["k"] != "trailing " {
+		t.Fatalf("Unexpected value: %q", d["k"])
 	}
 }
 
@@ -144,6 +192,29 @@ func TestDSNConcurrent(t *testing.T) {
 	wg.Wait()
 }
 
+func FuzzDSNRoundTrip(f *testing.F) {
+	f.Add("k", "v", "k2", "v2")
+	f.Add("a b", "c d=evil", "x=y", `\`)
+	f.Add(`k\`, ` `, "", "")
+
+	f.Fuzz(func(t *testing.T, k1 string, v1 string, k2 string, v2 string) {
+		if k1 == "" || k2 == "" || k1 == k2 {
+			return
+		}
+
+		d := DSN{k1: v1, k2: v2}
+
+		reparsed, err := StringToDSN(d.String())
+		if err != nil {
+			t.Fatalf("Failed to parse %q, %v", d.String(), err)
+		}
+
+		if !reflect.DeepEqual(map[string]string(reparsed), map[string]string(d)) {
+			t.Fatalf("Round trip mismatch for %q: %v != %v", d.String(), reparsed, d)
+		}
+	})
+}
+
 func FuzzStringToDSN(f *testing.F) {
 	seeds := []string{
 		"foo=bar",
@@ -151,6 +222,8 @@ func FuzzStringToDSN(f *testing.F) {
 		"foo",
 		"foo=bar foo=baz",
 		"foo=bar  baz=wub",
+		`foo=bar\ baz`,
+		`a\=b=c`,
 		"",
 	}
 
