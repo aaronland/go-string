@@ -6,13 +6,11 @@ import (
 	"github.com/aaronland/go-string/random"
 )
 
-var min_length int
-
-func init() {
-	min_length = 32
-}
+// min_length is a constant so that it can not be modified while other goroutines are validating salts.
+const min_length int = 32
 
 // Salt is a struct containing methods and values that can be used as (hashing) salts.
+// A `Salt` is immutable once created and is safe for concurrent use.
 type Salt struct {
 	salt string
 }
@@ -35,19 +33,26 @@ type SaltOptions struct {
 	ASCII bool
 }
 
-// DefaultOptions returns an `SaltOptions` instance with no limits or restrictions save a minimum length of 32 bytes.
+// DefaultOptions returns an `SaltOptions` instance with a minimum length of 32 bytes and ASCII-only
+// characters. Non-ASCII salts are mostly made up of multi-byte characters so they contain far less
+// entropy than an ASCII salt of the same length.
 func DefaultSaltOptions() *SaltOptions {
 
 	opts := SaltOptions{
 		Length: min_length,
-		ASCII:  false,
+		ASCII:  true,
 	}
 
 	return &opts
 }
 
-// NewRandomSalt return a new `Salt` instance for a random string configured by 'opts'.
+// NewRandomSalt return a new `Salt` instance for a random string configured by 'opts'. If 'opts'
+// is nil the result of DefaultSaltOptions is used.
 func NewRandomSalt(opts *SaltOptions) (*Salt, error) {
+
+	if opts == nil {
+		opts = DefaultSaltOptions()
+	}
 
 	str_opts := random.DefaultOptions()
 	str_opts.Length = opts.Length
@@ -76,7 +81,8 @@ func NewSaltFromString(s string) (*Salt, error) {
 	return &salt, nil
 }
 
-// IsValidSalt returns a boolean value indicating whether 's' can be used a salt.
+// IsValidSalt returns a boolean value indicating whether 's' can be used a salt. It only checks the
+// length of 's' in bytes, not its entropy; use `NewRandomSalt` to generate salts.
 func IsValidSalt(s string) (bool, error) {
 
 	if len(s) < min_length {

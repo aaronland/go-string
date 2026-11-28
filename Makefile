@@ -1,11 +1,8 @@
-vendor-deps:
-	go mod vendor
+GOMOD=$(shell if test -f "go.work" || ! test -d "vendor"; then echo "readonly"; else echo "vendor"; fi)
+LDFLAGS=-s -w
 
-fmt:
-	go fmt cmd/*.go
-	go fmt dsn/*.go
-	go fmt random/*.go
-	go fmt *.go
+vuln:
+	govulncheck -show verbose ./...
 
-tools: 	
-	@GOPATH=$(GOPATH) go build -o bin/randomstr cmd/randomstr/main.go
+cli: 
+	go build -mod $(GOMOD) -trimpath -ldflags "$(LDFLAGS)" -o bin/randomstr cmd/randomstr/main.go
